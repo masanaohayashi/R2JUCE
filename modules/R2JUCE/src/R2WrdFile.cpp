@@ -52,6 +52,10 @@ struct TextScreen
     int wmode = 0;
     int offsetBars = 0;
     bool textOn = true;
+    // A new line on the last row scrolls only when the next character is written there: RNG34_GS.WRD ends
+    // each lyric line on row 25 and goes back with @LOCATE(25;0) to recolour it, which only works if that new
+    // line did not scroll (TiMidity++ scrolls at once). Text that just goes on (GENKI^3.WRD) still scrolls.
+    bool scrollPending = false;
 
     TextScreen()
     {
@@ -107,6 +111,7 @@ struct TextScreen
 
     void clearAll()
     {
+        scrollPending = false;
         for (auto& cell : cells)
         {
             cell.bytes = " ";
@@ -132,6 +137,7 @@ struct TextScreen
 
     void locate (int column, int row)
     {
+        scrollPending = false;
         x = std::clamp (column, 1, static_cast<int> (WrdDisplayFrame::columns));
         y = std::clamp (row, 1, static_cast<int> (WrdDisplayFrame::rows));
     }
@@ -159,10 +165,12 @@ struct TextScreen
     void nextLine()
     {
         x = 1;
-        if (y < static_cast<int> (WrdDisplayFrame::rows))
+        if (scrollPending)
+            scrollUp();   // the one put off before; this new line is put off in turn
+        else if (y < static_cast<int> (WrdDisplayFrame::rows))
             ++y;
         else
-            scrollUp();
+            scrollPending = true;
     }
 
     void moveRight()
@@ -180,6 +188,11 @@ struct TextScreen
 
         if (x > static_cast<int> (WrdDisplayFrame::columns))
             nextLine();
+        if (scrollPending)
+        {
+            scrollUp();
+            scrollPending = false;
+        }
 
         const auto cellIndex = index();
         auto& cell = cells[cellIndex];
@@ -239,6 +252,18 @@ struct TextScreen
     {
         if (sequence.empty())
             return;
+
+        // ESC M (reverse index, in the text): the cursor one row up. RNG34_GS.WRD ends each 78-column lyric on
+        // row 25 with it, so the blanks it writes next wrap back onto row 25 instead of scrolling. A new line
+        // still put off (scrollPending: the row below the last) is simply taken back.
+        if (sequence == "\x1bM")
+        {
+            if (scrollPending)
+                scrollPending = false;
+            else
+                y = std::max (1, y - 1);
+            return;
+        }
 
         // @ESC(str) supplies the part after ESC[, while raw WRD text may
         // contain the complete ESC[... sequence.
@@ -332,19 +357,6 @@ struct TextScreen
                     indexInText = end;
                 }
                 continue;
-            }
-
-            if (wmode == 1)
-            {
-                if (value == '_' || value == '|')
-                    continue;
-
-                if (value == '\\')
-                {
-                    if (indexInText + 1 < text.size())
-                        putByte (static_cast<std::uint8_t> (text[++indexInText]));
-                    continue;
-                }
             }
 
             if (isShiftJisLead (value) && indexInText + 1 < text.size())
@@ -1260,6 +1272,53 @@ struct WrdPlayer
         frames.push_back (std::move (frame));
     }
 
+    // A lyric line in @WMODE's character mode (m != 0), as wrd_read.c times it: each character (a Shift-JIS
+    // pair is one) is written and advances the position; '_' advances without writing; "|...|" is written as
+    // one and advances once; '\\' writes the next byte as it is. Without a ';' the line ends with a new line.
+    void writeCharacters (const WrdToken& token)
+    {
+        const auto& text = token.text;
+        for (std::size_t index = 0; index < text.size();)
+        {
+            const auto value = static_cast<std::uint8_t> (text[index]);
+            const auto pair = TextScreen::isShiftJisLead (value) && index + 1 < text.size() ? 2u : 1u;
+            std::string unit;
+            if (value == '\\')
+            {
+                unit = text.substr (index + 1, 1);
+                index += 2;
+            }
+            else if (value == '|')
+            {
+                auto end = index + 1;
+                while (end < text.size() && text[end] != '|')
+                    end += TextScreen::isShiftJisLead (static_cast<std::uint8_t> (text[end])) || text[end] == '\\' ? 2 : 1;
+                end = std::min (end, text.size());
+                unit = text.substr (index + 1, end - index - 1);
+                index = end + 1;
+            }
+            else
+            {
+                if (value != '_')
+                    unit = text.substr (index, pair);
+                index += pair;
+            }
+
+            if (! unit.empty())
+            {
+                screen.writeLyrics (unit, false);
+                changed = true;
+            }
+            flush();
+            advanceWrdPosition (screen, timing);
+        }
+        if (! token.continuing)
+        {
+            screen.nextLine();
+            changed = true;
+        }
+    }
+
     void apply (const WrdToken& token)
     {
         const auto values = parseIntegers (token.arguments);
@@ -1496,6 +1555,10 @@ bool loadForRcp (const std::string& rcpPath,
             player.apply (token);
             if (token.name == "@end" || token.name == "@stop")
                 break;
+        }
+        else if (player.screen.wmode != 0)
+        {
+            player.writeCharacters (token);
         }
         else
         {
