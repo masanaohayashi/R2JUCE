@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "R2WrdGraphics.h"
+
 namespace r2juce
 {
 
@@ -21,18 +23,6 @@ struct SequenceEvent
 {
     double seconds;
     std::vector<uint8_t> bytes;
-};
-
-/**
-    One page of the WRD graphics screen (PC-98, 640x400, 16 colours) as it was
-    when a frame showed it: palette indices 0-15, row by row.  A display colours
-    it with the palette in effect at the time (SequenceFile::wrdPalettes).
-*/
-struct WrdBackgroundImage
-{
-    static constexpr int width = 640;
-    static constexpr int height = 400;
-    std::vector<std::uint8_t> pixels;
 };
 
 /** The graphics palette from `seconds` on: 16 colours, 0xRGB with 4 bits a channel (as @PAL writes them). */
@@ -57,15 +47,15 @@ struct WrdDisplayFrame
     double seconds = 0.0;
     std::array<std::string, rows> lines;
     std::array<std::uint8_t, rows * columns> colours {};   // each cell's @COLOR, row by row
-    int backgroundIndex = -1;   // the graphics page shown (wrdBackgrounds); -1 while graphics are off
 };
 
 struct SequenceFile
 {
     std::vector<SequenceEvent> events;
     std::vector<WrdDisplayFrame> wrdFrames;
-    std::vector<WrdBackgroundImage> wrdBackgrounds;
-    std::vector<WrdPalette> wrdPalettes;   // in time order
+    std::vector<WrdImage> wrdImages;            // the MAG pictures wrdGraphics draws
+    std::vector<WrdGraphicsOp> wrdGraphics;     // in time order; replay on a WrdGraphicsScreen
+    std::vector<WrdPalette> wrdPalettes;        // in time order
     std::string wrdFilePath;
     std::string wrdParseError;
     /** The song's own text as the file has it (normally Shift-JIS): an RCP's title and memo, or an SMF's
@@ -86,7 +76,8 @@ struct SequenceFile
     {
         events.clear();
         wrdFrames.clear();
-        wrdBackgrounds.clear();
+        wrdImages.clear();
+        wrdGraphics.clear();
         wrdPalettes.clear();
         wrdFilePath.clear();
         wrdParseError.clear();

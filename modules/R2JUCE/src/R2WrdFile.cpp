@@ -23,17 +23,6 @@ constexpr std::size_t maximumDecodedMagBytes = 64 * 1024 * 1024;
 
 using GraphicsPalette = std::array<std::uint16_t, 16>;   // 0xRGB, 4 bits a channel
 
-/** A decoded MAG: palette indices, where the header places it, and its own palette. */
-struct MagImage
-{
-    int originX = 0;
-    int originY = 0;
-    int width = 0;    // from the 8-pixel column the origin is in
-    int height = 0;
-    std::vector<std::uint8_t> pixels;
-    GraphicsPalette palette {};
-};
-
 
 struct WrdToken
 {
@@ -414,128 +403,6 @@ struct TextScreen
     }
 };
 
-/**
-    The PC-98 graphics screen as TiMidity++'s WRD tracer models it (x_wrdwindow.c): two 640x400 pages of
-    16-colour indices, the one drawn on (@GSCREEN's first argument) and the one shown (its second), and 20
-    palette banks of which bank 0 is the one on screen.
-*/
-struct GraphicsScreen
-{
-    static constexpr int width = WrdBackgroundImage::width;
-    static constexpr int height = WrdBackgroundImage::height;
-    static constexpr GraphicsPalette defaultPalette {
-        0x000, 0x00f, 0xf00, 0xf0f, 0x0f0, 0x0ff, 0xff0, 0xfff,
-        0x777, 0x00a, 0xa00, 0xa0a, 0x0a0, 0x0aa, 0xaa0, 0xaaa
-    };
-
-    std::array<std::vector<std::uint8_t>, 2> pages;
-    std::array<int, 2> snapshots { -1, -1 };   // wrdBackgrounds index of each page as it is; -1 = changed since
-    std::array<GraphicsPalette, 20> banks {};
-    int active = 0;
-    int shown = 0;
-    bool on = true;
-
-    GraphicsScreen() { startup(); }
-
-    void startup()
-    {
-        for (auto& page : pages)
-            page.assign (static_cast<std::size_t> (width * height), 0);
-        snapshots = { -1, -1 };
-        banks.fill (defaultPalette);
-        active = shown = 0;
-        on = true;
-    }
-
-    void clear() { std::fill (pages[static_cast<std::size_t> (active)].begin(), pages[static_cast<std::size_t> (active)].end(), 0); snapshots[static_cast<std::size_t> (active)] = -1; }
-
-    void plot (int x, int y, int colour)
-    {
-        if (x < 0 || y < 0 || x >= width || y >= height)
-            return;
-        pages[static_cast<std::size_t> (active)][static_cast<std::size_t> (y * width + x)] = static_cast<std::uint8_t> (colour & 15);
-        snapshots[static_cast<std::size_t> (active)] = -1;
-    }
-
-    void line (int x1, int y1, int x2, int y2, int colour)
-    {
-        const int dx = std::abs (x2 - x1), dy = -std::abs (y2 - y1);
-        const int sx = x1 < x2 ? 1 : -1, sy = y1 < y2 ? 1 : -1;
-        for (int error = dx + dy;;)
-        {
-            plot (x1, y1, colour);
-            if (x1 == x2 && y1 == y2)
-                return;
-            const int twice = 2 * error;
-            if (twice >= dy) { error += dy; x1 += sx; }
-            if (twice <= dx) { error += dx; y1 += sy; }
-        }
-    }
-
-    void fill (int x1, int y1, int x2, int y2, int colour)
-    {
-        for (int y = std::max (0, std::min (y1, y2)); y <= std::min (height - 1, std::max (y1, y2)); ++y)
-            for (int x = std::max (0, std::min (x1, x2)); x <= std::min (width - 1, std::max (x1, x2)); ++x)
-                plot (x, y, colour);
-    }
-
-    // @GLINE: sw 0 a line in p1, 1 a box outline in p1, 2 a box filled with p2.
-    void gline (int x1, int y1, int x2, int y2, int p1, int sw, int p2)
-    {
-        if (sw == 2)
-            return fill (x1, y1, x2, y2, p2);
-        if (sw != 1)
-            return line (x1, y1, x2, y2, p1);
-        line (x1, y1, x2, y1, p1); line (x2, y1, x2, y2, p1);
-        line (x2, y2, x1, y2, p1); line (x1, y2, x1, y1, p1);
-    }
-
-    // @GCIRCLE: sw 2 a disc in p2, otherwise a circle in p1.
-    void circle (int cx, int cy, int r, int p1, int sw, int p2)
-    {
-        for (int y = -r; y <= r; ++y)
-            for (int x = -r; x <= r; ++x)
-            {
-                const int d = x * x + y * y;
-                if (sw == 2 ? d <= r * r : (d <= r * r && d > (r - 1) * (r - 1)))
-                    plot (cx + x, cy + y, sw == 2 ? p2 : p1);
-            }
-    }
-
-    // @GMOVE: the rectangle (x1,y1)-(x2,y2) of page `from` to (xd,yd) on page `to`, in whole 8-pixel
-    // columns as the tracer aligns them; sw 1 exchanges the two rectangles.
-    void move (int x1, int y1, int x2, int y2, int xd, int yd, int from, int to, int sw)
-    {
-        if (from < 0 || from > 1 || to < 0 || to > 1)
-            return;
-        x1 &= ~7; xd &= ~7; x2 |= 7;
-        auto& source = pages[static_cast<std::size_t> (from)];
-        auto& target = pages[static_cast<std::size_t> (to)];
-        const auto sourceBefore = source, targetBefore = target;   // the rectangles may overlap on one page
-        for (int y = 0; y <= y2 - y1; ++y)
-            for (int x = 0; x <= x2 - x1; ++x)
-            {
-                const int sx = x1 + x, sy = y1 + y, tx = xd + x, ty = yd + y;
-                if (sx < 0 || sy < 0 || sx >= width || sy >= height || tx < 0 || ty < 0 || tx >= width || ty >= height)
-                    continue;
-                const auto s = static_cast<std::size_t> (sy * width + sx), t = static_cast<std::size_t> (ty * width + tx);
-                target[t] = sourceBefore[s];
-                if (sw == 1)
-                    source[s] = targetBefore[t];
-            }
-        snapshots[static_cast<std::size_t> (from)] = snapshots[static_cast<std::size_t> (to)] = -1;
-    }
-
-    // @MAG: drawn on the active page at (x, y), the header's origin when omitted, from the origin's 8-pixel column.
-    void drawMag (const MagImage& image, int x, int y)
-    {
-        x -= image.originX % 8;
-        for (int row = 0; row < image.height; ++row)
-            for (int column = 0; column < image.width; ++column)
-                plot (x + column, y + row, image.pixels[static_cast<std::size_t> (row * image.width + column)]);
-    }
-};
-
 bool isLineBreak (const std::uint8_t value) noexcept
 {
     return value == '\r' || value == '\n' || value == 0x85;
@@ -660,7 +527,7 @@ bool checkedMagRange (const std::string& data,
     audio callback or the component's paint method.
 */
 bool decodeMagImage (const std::string& data,
-                     MagImage& destination,
+                     WrdImage& destination,
                      std::string& error)
 {
     destination = {};
@@ -1009,42 +876,45 @@ struct WrdAssetStore
 {
     const std::string& wrdPath;
     std::string& warning;
-    std::vector<std::pair<std::string, MagImage>> mags;   // decoded once per file
+    std::vector<WrdImage>& images;        // SequenceFile::wrdImages
+    std::vector<std::string> paths {};   // one per image: each file is decoded once
 
-    const MagImage* loadNamed (const std::string& name)
+    // The image's index in `images`, or -1.
+    int loadNamed (const std::string& name)
     {
         const auto path = findMagPath (wrdPath, name);
         if (path.empty())
         {
             appendWarning (warning, "MAG companion could not be found: " + trimAscii (name));
-            return nullptr;
+            return -1;
         }
         return loadPath (path);
     }
 
-    const MagImage* loadPath (const std::string& path)
+    int loadPath (const std::string& path)
     {
-        for (const auto& [loadedPath, image] : mags)
-            if (loadedPath == path)
-                return &image;
+        for (std::size_t index = 0; index < paths.size(); ++index)
+            if (paths[index] == path)
+                return static_cast<int> (index);
 
         std::string contents;
         if (! readFileContents (path, contents, maximumMagFileSize))
         {
             appendWarning (warning, "MAG companion could not be read: " + path);
-            return nullptr;
+            return -1;
         }
 
-        MagImage image;
+        WrdImage image;
         std::string error;
         if (! decodeMagImage (contents, image, error))
         {
             appendWarning (warning, "MAG companion is invalid (" + path + "): " + error);
-            return nullptr;
+            return -1;
         }
 
-        mags.emplace_back (path, std::move (image));
-        return &mags.back().second;
+        images.push_back (std::move (image));
+        paths.push_back (path);
+        return static_cast<int> (images.size() - 1);
     }
 };
 
@@ -1301,9 +1171,11 @@ struct WrdPlayer
     const wrd::Timing& timing;
     SequenceFile& destination;
     WrdAssetStore& assets;
-    const MagImage* defaultMag = nullptr;   // the song's own same-name MAG, shown at startup
+    int defaultMag = -1;   // the song's own same-name MAG (wrdImages), shown at startup
     TextScreen screen;
-    GraphicsScreen graphics;
+    std::array<GraphicsPalette, 20> banks {};   // bank 0 is the one on screen
+    int activePage = 0;                         // the page drawn on (MAG keeps its palette per page)
+    int shownPage = 0;
     std::vector<WrdDisplayFrame> frames;
     bool changed = false;   // since the last frame
 
@@ -1317,24 +1189,30 @@ struct WrdPlayer
         destination.wrdPalettes.push_back ({ seconds, colours });
     }
 
+    void draw (WrdGraphicsOp::Kind kind, std::array<int, 9> args = {})
+    {
+        destination.wrdGraphics.push_back ({ secondsAt (tickNow()), kind, args });
+    }
+
     void setBank (int bank, const GraphicsPalette& colours)
     {
-        if (bank < 0 || bank >= static_cast<int> (graphics.banks.size()))
+        if (bank < 0 || bank >= static_cast<int> (banks.size()))
             return;
-        graphics.banks[static_cast<std::size_t> (bank)] = colours;
+        banks[static_cast<std::size_t> (bank)] = colours;
         if (bank == 0)
             showPalette (colours, secondsAt (tickNow()));
     }
 
-    void drawMag (const MagImage& image, int x, int y, int p)
+    // @MAG(file, x, y, s, p): p = 1 draws without the image's palette, p = 2 sets the palette only.
+    void drawMag (int imageIndex, int x, int y, int p)
     {
-        graphics.banks[17] = image.palette;
-        graphics.banks[graphics.active == 0 ? 18 : 19] = image.palette;
+        const auto& image = destination.wrdImages[static_cast<std::size_t> (imageIndex)];
+        banks[17] = image.palette;
+        banks[activePage == 0 ? 18 : 19] = image.palette;
         if ((p & 1) == 0)
             setBank (0, image.palette);
         if (p != 2)
-            graphics.drawMag (image, x, y);
-        changed = true;
+            draw (WrdGraphicsOp::image, { imageIndex, x, y });
     }
 
     // @STARTUP: text and graphics as at power-on, then the song's own MAG if it has one.
@@ -1344,10 +1222,16 @@ struct WrdPlayer
         screen.locate (1, 1);
         screen.colour = 23;
         screen.textOn = true;
-        graphics.startup();
-        showPalette (graphics.banks[0], secondsAt (tickNow()));
-        if (defaultMag != nullptr)
-            drawMag (*defaultMag, defaultMag->originX, defaultMag->originY, 0);
+        banks.fill (GraphicsPalette { 0x000, 0x00f, 0xf00, 0xf0f, 0x0f0, 0x0ff, 0xff0, 0xfff,
+                                      0x777, 0x00a, 0xa00, 0xa0a, 0x0a0, 0x0aa, 0xaa0, 0xaaa });
+        activePage = shownPage = 0;
+        draw (WrdGraphicsOp::startup);
+        showPalette (banks[0], secondsAt (tickNow()));
+        if (defaultMag >= 0)
+        {
+            const auto& image = destination.wrdImages[static_cast<std::size_t> (defaultMag)];
+            drawMag (defaultMag, image.originX, image.originY, 0);
+        }
         changed = true;
     }
 
@@ -1373,17 +1257,6 @@ struct WrdPlayer
             }
         }
 
-        if (graphics.on)
-        {
-            // The shown page is copied only when it changed since its last copy.
-            auto& snapshot = graphics.snapshots[static_cast<std::size_t> (graphics.shown)];
-            if (snapshot < 0)
-            {
-                destination.wrdBackgrounds.push_back ({ graphics.pages[static_cast<std::size_t> (graphics.shown)] });
-                snapshot = static_cast<int> (destination.wrdBackgrounds.size() - 1);
-            }
-            frame.backgroundIndex = snapshot;
-        }
         frames.push_back (std::move (frame));
     }
 
@@ -1436,43 +1309,45 @@ struct WrdPlayer
         }
         else if (name == "@gon")
         {
-            graphics.on = values.empty() || values[0] != 0;
-            changed = true;
+            draw (WrdGraphicsOp::display, { values.empty() || values[0] != 0 ? 1 : 0 });
         }
         else if (name == "@gscreen")
         {
-            graphics.active = std::clamp (argumentAt (arguments, 0, graphics.active), 0, 1);
-            graphics.shown = std::clamp (argumentAt (arguments, 1, graphics.shown), 0, 1);
-            changed = true;
+            // Only pages 0 and 1 exist; another value leaves that setting as it was.
+            const auto active = argumentAt (arguments, 0, activePage), shown = argumentAt (arguments, 1, shownPage);
+            activePage = active == 0 || active == 1 ? active : activePage;
+            shownPage = shown == 0 || shown == 1 ? shown : shownPage;
+            draw (WrdGraphicsOp::screen, { activePage, shownPage });
         }
         else if (name == "@gcls")
         {
-            graphics.clear();   // ponytail: every plane; @GMODE's plane mask is not modelled
-            changed = true;
+            draw (WrdGraphicsOp::clear);   // ponytail: every plane; @GMODE's plane mask is not modelled
         }
         else if (name == "@gline" && values.size() >= 4)
         {
-            graphics.gline (values[0], values[1], values[2], values[3], argumentAt (arguments, 4, 0),
-                            argumentAt (arguments, 5, 0), argumentAt (arguments, 6, 0));
-            changed = true;
+            draw (WrdGraphicsOp::line, { values[0], values[1], values[2], values[3], argumentAt (arguments, 4, 0),
+                                         argumentAt (arguments, 5, 0), argumentAt (arguments, 6, 0) });
         }
         else if (name == "@gcircle" && values.size() >= 3)
         {
-            graphics.circle (values[0], values[1], values[2], argumentAt (arguments, 3, 0),
-                             argumentAt (arguments, 4, 0), argumentAt (arguments, 5, 0));
-            changed = true;
+            draw (WrdGraphicsOp::circle, { values[0], values[1], values[2], argumentAt (arguments, 3, 0),
+                                           argumentAt (arguments, 4, 0), argumentAt (arguments, 5, 0) });
         }
         else if (name == "@gmove" && values.size() >= 6)
         {
-            graphics.move (values[0], values[1], values[2], values[3], values[4], values[5],
-                           argumentAt (arguments, 6, 0), argumentAt (arguments, 7, 0), argumentAt (arguments, 8, 0));
-            changed = true;
+            draw (WrdGraphicsOp::move, { values[0], values[1], values[2], values[3], values[4], values[5],
+                                         argumentAt (arguments, 6, 0), argumentAt (arguments, 7, 0),
+                                         argumentAt (arguments, 8, 0) });
         }
         else if (name == "@mag")
         {
-            if (const auto* image = assets.loadNamed (arguments.empty() ? std::string() : arguments[0]))
-                drawMag (*image, argumentAt (arguments, 1, image->originX), argumentAt (arguments, 2, image->originY),
+            const auto imageIndex = assets.loadNamed (arguments.empty() ? std::string() : arguments[0]);
+            if (imageIndex >= 0)
+            {
+                const auto& image = destination.wrdImages[static_cast<std::size_t> (imageIndex)];
+                drawMag (imageIndex, argumentAt (arguments, 1, image.originX), argumentAt (arguments, 2, image.originY),
                          argumentAt (arguments, 4, 0));
+            }
         }
         else if (name == "@pal" && (arguments.size() == 16 || arguments.size() == 17))
         {
@@ -1490,8 +1365,8 @@ struct WrdPlayer
             const int speed = argumentAt (arguments, 2, 1);
             if (from < 0 || to < 0 || from >= 20 || to >= 20)
                 return;
-            const auto& a = graphics.banks[static_cast<std::size_t> (from)];
-            const auto b = graphics.banks[static_cast<std::size_t> (to)];
+            const auto& a = banks[static_cast<std::size_t> (from)];
+            const auto b = banks[static_cast<std::size_t> (to)];
             const double fadeTicks = speed <= 0 ? 0.0 : (speed + 1.0) * std::max (1, timing.timeBase) / 24.0;
             const auto start = tickNow();
             for (int stepIndex = 1; speed > 0 && stepIndex < 12; ++stepIndex)
@@ -1509,7 +1384,7 @@ struct WrdPlayer
                 }
                 showPalette (colours, secondsAt (start + fadeTicks * stepIndex / 12.0));
             }
-            graphics.banks[0] = b;
+            banks[0] = b;
             showPalette (b, secondsAt (start + fadeTicks));
         }
         else if (name == "@tcls")
@@ -1573,7 +1448,8 @@ bool loadForRcp (const std::string& rcpPath,
                  std::string& warning)
 {
     destination.wrdFrames.clear();
-    destination.wrdBackgrounds.clear();
+    destination.wrdImages.clear();
+    destination.wrdGraphics.clear();
     destination.wrdPalettes.clear();
     destination.wrdFilePath.clear();
     destination.wrdParseError.clear();
@@ -1603,7 +1479,7 @@ bool loadForRcp (const std::string& rcpPath,
         return false;
     }
 
-    WrdAssetStore assets { path, warning, {} };
+    WrdAssetStore assets { path, warning, destination.wrdImages };
     WrdPlayer player (timing, destination, assets);
 
     // Some MIMPI WRDs use a same-basename MAG without an explicit @MAG
@@ -1656,6 +1532,9 @@ bool loadForRcp (const std::string& rcpPath,
     }
 
     destination.wrdFrames = std::move (compact);
+
+    std::stable_sort (destination.wrdGraphics.begin(), destination.wrdGraphics.end(),
+        [] (const WrdGraphicsOp& first, const WrdGraphicsOp& second) { return first.seconds < second.seconds; });
 
     auto& palettes = destination.wrdPalettes;
     std::stable_sort (palettes.begin(), palettes.end(),
