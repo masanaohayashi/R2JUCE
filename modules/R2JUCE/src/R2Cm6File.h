@@ -66,6 +66,7 @@ inline void prepend (const std::vector<uint8_t>& bytes, SequenceFile& song)
     }
     for (auto& event : song.events) event.seconds += seconds;
     for (auto& frame : song.wrdFrames) frame.seconds += seconds;
+    for (auto& palette : song.wrdPalettes) palette.seconds += seconds;
     song.songEndSeconds += seconds;
     setup.insert (setup.end(), std::make_move_iterator (song.events.begin()),
                   std::make_move_iterator (song.events.end()));

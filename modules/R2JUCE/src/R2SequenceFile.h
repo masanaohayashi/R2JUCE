@@ -24,15 +24,22 @@ struct SequenceEvent
 };
 
 /**
-    One decoded MAG background image, as plain RGB data so that file loading
-    stays independent of JUCE; a display makes its own image from it.
+    One page of the WRD graphics screen (PC-98, 640x400, 16 colours) as it was
+    when a frame showed it: palette indices 0-15, row by row.  A display colours
+    it with the palette in effect at the time (SequenceFile::wrdPalettes).
 */
 struct WrdBackgroundImage
 {
-    int width = 0;
-    int height = 0;
-    std::vector<std::uint8_t> rgb;
-    std::string filePath;
+    static constexpr int width = 640;
+    static constexpr int height = 400;
+    std::vector<std::uint8_t> pixels;
+};
+
+/** The graphics palette from `seconds` on: 16 colours, 0xRGB with 4 bits a channel (as @PAL writes them). */
+struct WrdPalette
+{
+    double seconds = 0.0;
+    std::array<std::uint16_t, 16> colours {};
 };
 
 /**
@@ -49,8 +56,8 @@ struct WrdDisplayFrame
 
     double seconds = 0.0;
     std::array<std::string, rows> lines;
-    std::array<std::uint8_t, rows> colours {};
-    int backgroundIndex = -1;
+    std::array<std::uint8_t, rows * columns> colours {};   // each cell's @COLOR, row by row
+    int backgroundIndex = -1;   // the graphics page shown (wrdBackgrounds); -1 while graphics are off
 };
 
 struct SequenceFile
@@ -58,6 +65,7 @@ struct SequenceFile
     std::vector<SequenceEvent> events;
     std::vector<WrdDisplayFrame> wrdFrames;
     std::vector<WrdBackgroundImage> wrdBackgrounds;
+    std::vector<WrdPalette> wrdPalettes;   // in time order
     std::string wrdFilePath;
     std::string wrdParseError;
     /** The song's own text as the file has it (normally Shift-JIS): an RCP's title and memo, or an SMF's
@@ -79,6 +87,7 @@ struct SequenceFile
         events.clear();
         wrdFrames.clear();
         wrdBackgrounds.clear();
+        wrdPalettes.clear();
         wrdFilePath.clear();
         wrdParseError.clear();
         comment.clear();
