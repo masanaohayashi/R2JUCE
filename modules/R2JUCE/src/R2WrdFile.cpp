@@ -31,6 +31,7 @@ struct WrdToken
     std::string arguments;
     std::string text;
     bool continuing = false;
+    bool joinsNext = false;   // a lyric line ended in '\': it advances but the next one goes on the same row
 };
 
 struct TextCell
@@ -958,6 +959,21 @@ std::size_t skipLineBreaks (const std::string& data, std::size_t position)
     return position + 1;
 }
 
+// Whether the text's last character is '\' (0x5C is also the second byte of some Shift-JIS characters).
+bool endsInBackslash (const std::string& text)
+{
+    for (std::size_t index = 0; index < text.size();)
+    {
+        if (TextScreen::isShiftJisLead (static_cast<std::uint8_t> (text[index])) && index + 1 < text.size())
+            index += 2;
+        else if (index + 1 == text.size())
+            return text[index] == '\\';
+        else
+            ++index;
+    }
+    return false;
+}
+
 bool parseWrdTokens (const std::string& data,
                      std::vector<WrdToken>& tokens,
                      std::string& warning)
@@ -1068,6 +1084,14 @@ bool parseWrdTokens (const std::string& data,
             {
                 token.text.erase (trimEnd - 1, 1);
                 token.continuing = true;
+            }
+            else if (textEnd == lineEnd && endsInBackslash (token.text.substr (0, trimEnd)))
+            {
+                // GENKI^3.WRD builds each lyric line from pieces ending in '\', one per step: the piece
+                // advances like a line but the next goes on the same row.
+                token.text.erase (trimEnd - 1);
+                token.joinsNext = true;
+                token.continuing = false;
             }
             else
             {
@@ -1562,7 +1586,7 @@ bool loadForRcp (const std::string& rcpPath,
         }
         else
         {
-            player.screen.writeLyrics (token.text, ! token.continuing);
+            player.screen.writeLyrics (token.text, ! token.continuing && ! token.joinsNext);
             player.changed = true;
         }
 
